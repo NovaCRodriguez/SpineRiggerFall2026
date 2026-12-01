@@ -98,7 +98,7 @@ class SpineRigger:
         self.curve = None
         self.jointCount = 7
         self.rigType = RIG_TYPE_AUTO
-        self.stretchy = True
+        self.stretch = True
         self.hybridFK = True
         self.reverseCurve = False
         #optional, 1 or 2 clavicle joints, used when the spine joints stop below the shoulders
@@ -223,14 +223,19 @@ class SpineRigger:
         driverCurve = mc.parent(driverCurve, noXformGrp)[0]
 
         #7. controllers
-        cogCtrl, hipCtrl, midCtrl, chestCtrl, fkCtrls = self.CreateControllers(curveFn, bindJnts, settings["cogPercent"],
-                                                                               ctrlGrp, hipDrv, midDrv, chestDrv)
+        cogCtrl, hipCtrl, midCtrl, chestCtrl, fkCtrls = self.CreateControllers(curveFn,
+                                                                               bindJnts,
+                                                                               settings["cogPercent"],
+                                                                               ctrlGrp,
+                                                                               hipDrv,
+                                                                               midDrv,
+                                                                               chestDrv)
 
         #8. twist, rotating the hip/chest controllers twists the spine smoothly between them
         self.SetupTwist(ikHandleName, hipCtrl, chestCtrl)
 
         #9. stretch, the joints get longer/shorter with the curve instead of sliding off its end
-        if self.stretchy:
+        if self.stretch:
             self.SetupStretch(driverCurve, bindJnts, cogCtrl, rigGrp)
 
         #10. (optional) the spine stops below the shoulders, use the clavicles to build a proper chest
@@ -592,9 +597,9 @@ class SpineRiggerWidget(QMayaWidget):
         self.rigTypeComboBox.addItems([RIG_TYPE_AUTO, RIG_TYPE_BIPED, RIG_TYPE_QUADRUPED])
         rigTypeLayout.addWidget(self.rigTypeComboBox)
 
-        self.stretchyCheckBox = QCheckBox("stretchy spine")
-        self.stretchyCheckBox.setChecked(self.rigger.stretchy)
-        masterLayout.addWidget(self.stretchyCheckBox)
+        self.stretchCheckBox = QCheckBox("stretch spine")
+        self.stretchCheckBox.setChecked(self.rigger.stretch)
+        masterLayout.addWidget(self.stretchCheckBox)
 
         self.hybridFKCheckBox = QCheckBox("hybrid FK controllers")
         self.hybridFKCheckBox.setChecked(self.rigger.hybridFK)
@@ -618,7 +623,7 @@ class SpineRiggerWidget(QMayaWidget):
             self.rigger.nameBase = self.nameBaseLineEdit.text()
             self.rigger.jointCount = self.jointCountSpinBox.value()
             self.rigger.rigType = self.rigTypeComboBox.currentText()
-            self.rigger.stretchy = self.stretchyCheckBox.isChecked()
+            self.rigger.stretch = self.stretchCheckBox.isChecked()
             self.rigger.hybridFK = self.hybridFKCheckBox.isChecked()
             self.rigger.reverseCurve = self.reverseCurveCheckBox.isChecked()
             self.rigger.constrainClavicles = self.constrainClaviclesCheckBox.isChecked()
