@@ -56,7 +56,7 @@ FK_CTRL_PERCENTS = (0.0, 1.0 / 3.0, 2.0 / 3.0)
 #between the last spine joint (0) and the center of the clavicles (1), 0.5 = halfway
 CHEST_CTRL_SHAPE_PERCENT = 1.0
 
-#a clavicle can't be constrained if any of these are already connected or locked
+#a clavicle (or an existing spine joint) can't be constrained if any of these are already connected or locked
 CLAVICLE_CONSTRAIN_ATTRS = ("tx", "ty", "tz", "rx", "ry", "rz")
 
 
@@ -89,6 +89,19 @@ def CreateCtrlWithGrp(name, size, shape="circle"):
     return ctrl, ctrlGrp
 
 
+def GetChainBetween(startJnt, endJnt):
+    #walks up from the end joint until it reaches the start joint, returns [start, ..., end]
+    #returns None if the start joint is not above the end joint
+    chain = [endJnt]
+    current = endJnt
+    while current != startJnt:
+        current = GetParent(current)
+        if not current:
+            return None
+        chain.append(current)
+    return chain[::-1]
+
+
 class SpineRiggerException(Exception):
     pass
 
@@ -104,6 +117,10 @@ class SpineRigger:
         #optional, 1 or 2 clavicle joints, used when the spine joints stop below the shoulders
         self.clavicleJnts = []
         self.constrainClavicles = True
+        #optional, the character's existing spine joints (hip -> chest)
+        #without these the rig builds its own joints and the character's real spine never moves,
+        #only the constrained clavicles (shoulders) would follow the controllers
+        self.spineJnts = []
         self.controllerSize = 10
         self.controllerThickness = 2
         self.controllerColor = (1.0, 1.0, 0.0) #rgb 0-1, yellow
@@ -139,6 +156,46 @@ class SpineRigger:
 
         self.clavicleJnts = selection
 
+    def CollectSelectionAsSpineJoints(self):
+        #nothing selected clears the spine joints, so the user can go back to building from a curve
+        selection = mc.ls(sl=True, long=True) or []
+        if not selection:
+            self.spineJnts = []
+            return
+
+        if len(selection) != 2:
+            raise SpineRiggerException(f"{len(selection)} objects selected, please select the first (hip) and last (chest) spine joint.")
+
+        for selected in selection:
+            if mc.objectType(selected) != "joint":
+                raise SpineRiggerException(f"{GetShortName(selected)} is not a joint, please select the first and last spine joint.")
+
+        #the hierarchy decides the order, so it doesn't matter which one was selected first
+        chain = GetChainBetween(selection[0], selection[1]) or GetChainBetween(selection[1], selection[0])
+        if not chain:
+            raise SpineRiggerException(f"{GetShortName(selection[0])} and {GetShortName(selection[1])} are not in the same joint chain, "
+                                       "one has to be a parent (or grandparent...) of the other.")
+
+        if len(chain) < 3:
+            raise SpineRiggerException("A spine needs at least 3 joints, please select a longer chain.")
+
+        self.spineJnts = chain
+
+    def CheckSpineJoints(self):
+        for jnt in self.spineJnts:
+            if not mc.objExists(jnt):
+                raise SpineRiggerException(f"Spine joint {GetShortName(jnt)} no longer exists, please load the spine joints again.")
+
+            if jnt in self.clavicleJnts:
+                raise SpineRiggerException(f"{GetShortName(jnt)} is loaded as both a spine joint and a clavicle.")
+
+            #each existing joint gets parent constrained to the rig, so translate and rotate have to be free
+            for attr in CLAVICLE_CONSTRAIN_ATTRS:
+                plug = f"{jnt}.{attr}"
+                if mc.getAttr(plug, lock=True) or mc.connectionInfo(plug, isDestination=True):
+                    raise SpineRiggerException(f"{GetShortName(jnt)}.{attr} is locked or already connected, "
+                                               "free that attribute (is this spine already rigged?).")
+
     def CheckClavicles(self):
         for clavicle in self.clavicleJnts:
             if not mc.objExists(clavicle):
@@ -156,8 +213,9 @@ class SpineRigger:
                                                "turn off \"constrain clavicles\" or free that attribute.")
 
     def RigSpine(self):
-        if not self.curve or not mc.objExists(self.curve):
-            raise SpineRiggerException("No curve loaded, select the spine curve and press <<<.")
+        #with existing spine joints loaded the curve is made from the joints, so no curve is needed
+        if not self.spineJnts and (not self.curve or not mc.objExists(self.curve)):
+            raise SpineRiggerException("No curve or spine joints loaded, select the spine curve (or the first and last spine joint) and press <<<.")
 
         if not self.nameBase:
             raise SpineRiggerException("Please type in a name base.")
@@ -165,9 +223,10 @@ class SpineRigger:
         if mc.objExists(self.nameBase + "_rig_grp"):
             raise SpineRiggerException(f"A rig named \"{self.nameBase}\" already exists, please use a different name base for each spine.")
 
-        if self.jointCount < 3:
+        if not self.spineJnts and self.jointCount < 3:
             raise SpineRiggerException("A spine needs at least 3 joints.")
 
+        self.CheckSpineJoints()
         self.CheckClavicles()
 
         #puts every command into one undo step, so one ctrl+z removes the whole rig
@@ -189,7 +248,12 @@ class SpineRigger:
         curveFn = GetCurveFn(driverCurve)
 
         #3. bind joints, these are the joints the mesh gets skinned to
-        bindJnts = self.CreateJointsAlongCurve(curveFn, settings["secondaryAxisOrient"])
+        #with existing spine joints, the rig's joints are made on top of them and later drive them (step 12)
+        if self.spineJnts:
+            jntPositions = [GetPosAsMVec(jnt) for jnt in self.spineJnts]
+        else:
+            jntPositions = [GetPointAtLengthPercent(curveFn, i / (self.jointCount - 1)) for i in range(self.jointCount)]
+        bindJnts = self.CreateJointsAtPositions(jntPositions, settings["secondaryAxisOrient"])
 
         #4. the ik spline makes the bind joints follow the driver curve
         #NOTE: this MUST happen before the curve is skinned
@@ -247,6 +311,10 @@ class SpineRigger:
         #11. locators the limb rigger (or anything else) can be constrained to
         self.CreateAttachLocators(hipDrv, chestAttachJnt)
 
+        #12. (optional) make the character's existing spine follow the rig
+        if self.spineJnts:
+            self.DriveExistingSpine(bindJnts, hipDrv)
+
         for ctrl in [cogCtrl, hipCtrl, midCtrl, chestCtrl] + fkCtrls:
             SetCtrlThicknessAndColor(ctrl, self.controllerThickness, self.controllerColor)
 
@@ -254,17 +322,22 @@ class SpineRigger:
         print(f"Built {rigType} spine rig: {rigGrp}")
 
     def CreateDriverCurve(self):
-        #duplicate copies the curve's shape but not its construction history
-        driverCurve = mc.duplicate(self.curve, n=f"{self.nameBase}_spine_crv")[0]
+        if self.spineJnts:
+            #ep = edit points, the curve passes through every spine joint (hip first)
+            points = [(pos.x, pos.y, pos.z) for pos in (GetPosAsMVec(jnt) for jnt in self.spineJnts)]
+            driverCurve = mc.curve(n=f"{self.nameBase}_spine_crv", ep=points, d=3)
+        else:
+            #duplicate copies the curve's shape but not its construction history
+            driverCurve = mc.duplicate(self.curve, n=f"{self.nameBase}_spine_crv")[0]
 
-        #duplicate also copies anything parented under the curve, we only want the curve
-        extraChildren = mc.listRelatives(driverCurve, c=True, type="transform", fullPath=True)
-        if extraChildren:
-            mc.delete(extraChildren)
+            #duplicate also copies anything parented under the curve, we only want the curve
+            extraChildren = mc.listRelatives(driverCurve, c=True, type="transform", fullPath=True)
+            if extraChildren:
+                mc.delete(extraChildren)
 
-        #move it to the world so its parent's transforms can't affect it
-        if GetParent(driverCurve):
-            driverCurve = mc.parent(driverCurve, world=True)[0]
+            #move it to the world so its parent's transforms can't affect it
+            if GetParent(driverCurve):
+                driverCurve = mc.parent(driverCurve, world=True)[0]
 
         #freeze transformations, bakes the move/rotate/scale into the cvs so the curve's transform is clean
         mc.makeIdentity(driverCurve, apply=True, t=True, r=True, s=True)
@@ -298,18 +371,21 @@ class SpineRigger:
         if self.reverseCurve:
             needsReverse = not needsReverse
 
+        #a curve made from existing joints already starts at the root of the chain (the hip)
+        #reversing it would put the rig's joints in the opposite order of the joints they drive
+        if self.spineJnts:
+            needsReverse = False
+
         if needsReverse:
             mc.reverseCurve(curve, ch=False, rpo=True)
 
         return rigType
 
-    def CreateJointsAlongCurve(self, curveFn, secondaryAxisOrient):
+    def CreateJointsAtPositions(self, positions, secondaryAxisOrient):
         #with nothing selected, each new joint is parented to the joint made before it, building a chain
         mc.select(cl=True)
         bindJnts = []
-        for i in range(self.jointCount):
-            percent = i / (self.jointCount - 1)
-            pos = GetPointAtLengthPercent(curveFn, percent)
+        for i, pos in enumerate(positions):
             jnt = mc.joint(n=f"{self.nameBase}_spine{i + 1:02d}_jnt", p=(pos.x, pos.y, pos.z))
             bindJnts.append(jnt)
 
@@ -408,6 +484,11 @@ class SpineRigger:
         #scaling controllers would break the spine, hiding them avoids accidents
         for ctrl in (cogCtrl, hipCtrl, midCtrl, chestCtrl):
             LockAndHideAttrs(ctrl, ("sx", "sy", "sz", "v"))
+
+        #the mid driver joint only owns the single middle cv of the curve (see SkinDriverCurve)
+        #a cv rotating around itself stays in place, so rotating the mid controller did nothing
+        #it's a move-only controller, bending/twisting comes from the hip, chest, and fk controllers
+        LockAndHideAttrs(midCtrl, ("rx", "ry", "rz"))
 
         return cogCtrl, hipCtrl, midCtrl, chestCtrl, fkCtrls
 
@@ -525,6 +606,21 @@ class SpineRigger:
 
         return chestJnt
 
+    def DriveExistingSpine(self, rigJnts, hipDrv):
+        #the rig's joints were made on the existing joints, so joint i of the rig matches existing joint i
+        #mo=True keeps each existing joint exactly where it is now, even if its orientation is different from the rig's
+        #parentConstraint works in world space, so it doesn't matter that the existing joints are parented to each other
+        for i, (rigJnt, existingJnt) in enumerate(zip(rigJnts, self.spineJnts)):
+            #the first existing joint is usually the pelvis, and the legs are parented under it
+            #the ik spline aims the rig's first joint at the next joint on the curve, so bending/rotating the
+            #mid, chest, or fk controllers would swing it (and the legs with it)
+            #the hip driver only moves with the hip controller (and the cog), so the legs stay put otherwise
+            driver = hipDrv if i == 0 else rigJnt
+            mc.parentConstraint(driver, existingJnt, mo=True)
+            #the existing joints are the ones the mesh is skinned to, hide the rig's copy so they don't overlap
+            #drawStyle 2 = None (hiding with visibility would also hide the attach locator under the chest)
+            mc.setAttr(f"{rigJnt}.drawStyle", 2)
+
     def CreateAttachLocators(self, hipDrv, chestJnt):
         #legs attach to the hip, arms (biped) or front legs (quadruped) attach to the chest
         for attachName, parentJnt in (("hip", hipDrv), ("chest", chestJnt)):
@@ -545,7 +641,8 @@ class SpineRiggerWidget(QMayaWidget):
         masterLayout = QVBoxLayout()
         self.setLayout(masterLayout)
 
-        masterLayout.addWidget(QLabel("Draw a curve from the hips to the chest, select it, and press <<<:"))
+        masterLayout.addWidget(QLabel("Draw a curve from the hips to the chest, select it, and press <<<\n"
+                                      "OR load the character's existing spine joints to rig them directly:"))
 
         curveInfoLayout = QHBoxLayout()
         masterLayout.addLayout(curveInfoLayout)
@@ -556,6 +653,18 @@ class SpineRiggerWidget(QMayaWidget):
         collectCurveBtn = QPushButton("<<<")
         collectCurveBtn.clicked.connect(self.CollectCurveBtnClicked)
         curveInfoLayout.addWidget(collectCurveBtn)
+
+        #optional: the character's existing spine, without it only the clavicles (shoulders) follow the rig
+        spineJntLayout = QHBoxLayout()
+        masterLayout.addLayout(spineJntLayout)
+        spineJntLayout.addWidget(QLabel("spine joints:"))
+        self.spineJntLineEdit = QLineEdit()
+        self.spineJntLineEdit.setReadOnly(True)
+        self.spineJntLineEdit.setPlaceholderText("select the first and last spine joint and press <<<, select nothing to clear")
+        spineJntLayout.addWidget(self.spineJntLineEdit)
+        collectSpineJntBtn = QPushButton("<<<")
+        collectSpineJntBtn.clicked.connect(self.CollectSpineJntBtnClicked)
+        spineJntLayout.addWidget(collectSpineJntBtn)
 
         #optional: if the spine joints stop below the shoulders, the clavicles tell us where the chest really is
         clavicleLayout = QHBoxLayout()
@@ -644,6 +753,21 @@ class SpineRiggerWidget(QMayaWidget):
             self.curveLineEdit.setText(GetShortName(self.rigger.curve))
         except SpineRiggerException as e:
             QMessageBox.critical(self, "Failed to collect the curve", f"{e}")
+
+    def CollectSpineJntBtnClicked(self):
+        try:
+            self.rigger.CollectSelectionAsSpineJoints()
+            spineJnts = self.rigger.spineJnts
+            if spineJnts:
+                self.spineJntLineEdit.setText(f"{GetShortName(spineJnts[0])} -> {GetShortName(spineJnts[-1])} ({len(spineJnts)} joints)")
+                #the rig makes one joint per existing joint, so the count and direction come from the chain
+                self.jointCountSpinBox.setValue(len(spineJnts))
+            else:
+                self.spineJntLineEdit.clear()
+            self.jointCountSpinBox.setEnabled(not spineJnts)
+            self.reverseCurveCheckBox.setEnabled(not spineJnts)
+        except SpineRiggerException as e:
+            QMessageBox.critical(self, "Failed to collect the spine joints", f"{e}")
 
     def CollectClavicleBtnClicked(self):
         try:

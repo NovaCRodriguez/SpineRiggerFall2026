@@ -1,0 +1,9 @@
+Fix the spine rigger (spineQuaddraBipedRigger) only moving the shoulders:
+
+*the rig built its own joints from a curve, so on a character with an existing skeleton only the constrained clavicles followed the controllers
+
+*add an optional "spine joints" input: select the first and last existing spine joint
+
+*the driver curve and rig joints are built from those joints, and each existing joint is parent constrained (maintain offset) to its matching rig joint
+
+*joint count and curve direction come from the loaded chain; no curve is needed
