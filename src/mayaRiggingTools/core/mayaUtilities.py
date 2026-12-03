@@ -92,3 +92,68 @@ def PrintVec(vec: MVector):
 
 def SetPosToMVec(Object, vec):
     mc.xform(Object, t=(vec.x,vec.y,vec.z), ws=True) #this is how you move stuff
+
+#the value each transform channel goes back to when a controller is reset
+RESET_DEFAULTS = {"tx": 0, "ty": 0, "tz": 0,
+                  "rx": 0, "ry": 0, "rz": 0,
+                  "sx": 1, "sy": 1, "sz": 1}
+
+def IsAttrResettable(plug):
+    if mc.getAttr(plug, lock=True):
+        return False
+
+    #keyed attributes are connected to an anim curve, those can still be set (with autokey on they get a new key)
+    #anything else plugged in (constraints, expressions, utility nodes) is driven, setting it would error
+    sources = mc.listConnections(plug, s=True, d=False, skipConversionNodes=True) or []
+    return all(mc.nodeType(source).startswith("animCurve") for source in sources)
+
+def GetCustomAttrDefaults(obj):
+    #the attributes added with addAttr (curl, stretch, ikfk_blend...) and the default value they were made with
+    #only the ones the animator sees in the channel box: keyable, or shown but not keyable
+    attrs = set(mc.listAttr(obj, userDefined=True, keyable=True) or [])
+    attrs.update(mc.listAttr(obj, userDefined=True, channelBox=True) or [])
+
+    defaults = {}
+    for attr in sorted(attrs):
+        #compound attributes (ex: a double3) list their children as "parent.child", the children are listed on their own too
+        if "." in attr:
+            continue
+        try:
+            #listDefault only works on number/bool/enum attributes, strings and messages raise, so they're skipped
+            #enums store their default as the index of the option
+            default = mc.attributeQuery(attr, node=obj, listDefault=True)
+        except RuntimeError:
+            continue
+        #compound parents return one default per child, they get reset through their children instead
+        if default and len(default) == 1:
+            defaults[attr] = default[0]
+    return defaults
+
+def ResetControls(objs):
+    #sets translate/rotate to 0, scale to 1, and custom attributes back to the default they were made with
+    #locked or driven channels are skipped instead of stopping on them
+    #(the channel box stops at the first locked channel when several controllers are selected)
+    #returns (number of channels reset, list of skipped plugs)
+    resetCount = 0
+    skipped = []
+    for obj in objs:
+        #if a shape was selected, reset its transform instead
+        if mc.objectType(obj, isAType="shape"):
+            obj = GetParent(obj)
+
+        if not obj or not mc.objectType(obj, isAType="transform"):
+            continue
+
+        attrDefaults = dict(RESET_DEFAULTS)
+        attrDefaults.update(GetCustomAttrDefaults(obj))
+
+        for attr, value in attrDefaults.items():
+            plug = f"{obj}.{attr}"
+            if not IsAttrResettable(plug):
+                skipped.append(plug)
+                continue
+
+            mc.setAttr(plug, value)
+            resetCount += 1
+
+    return resetCount, skipped

@@ -49,3 +49,4 @@ AddPlugginToShelf("limbRigger", "Limb Rigger");
 AddPlugginToShelf("handRigger", "Hand Rigger");
 AddPlugginToShelf("handRigger_update", "Hand Rigger Update");
 AddPlugginToShelf("spineQuaddraBipedRigger", "Spine Rigger");
+AddPlugginToShelf("resetControls", "Reset Controls");
