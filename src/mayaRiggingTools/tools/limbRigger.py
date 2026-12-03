@@ -20,7 +20,7 @@ from mayaRiggingTools.core.mayaUtilities import (GetParent,
                                                  GetPosAsMVec,
                                                  PrintVec,
                                                  SetPosToMVec)
-from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QMessageBox
+from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QMessageBox, QCheckBox
 from PySide6.QtGui import QRegularExpressionValidator
 import maya.cmds as mc
 
@@ -38,6 +38,9 @@ class LimbRigger:
         self.controllerSize = 10
         self.controllerThickness = 2
         self.controllerColor = (1.0, 1.0, 0.0) #rgb 0-1, yellow
+        #False: the ik box copies the end joint's rotation (good for hands)
+        #True: the ik box lines up with the world, ex: a foot control that sits flat on the floor
+        self.worldAlignedIk = False
 
     def CollectSelectionAsJnts(self):
         #long=True gives full paths so joints with the same short name (ex: a duplicated arm) don't clash
@@ -75,6 +78,18 @@ class LimbRigger:
         mc.parent(endCtrlGrp, midCtrl)
 
         ikEndCtrl, ikEndCtrlGrp = CreateIkBoxControllerForJnt(self.endJnt, self.controllerSize)
+
+        #the end joint copies the rotation of this object while in ik
+        ikEndOrientTarget = ikEndCtrl
+        if self.worldAlignedIk:
+            #zero the group's world rotation, it keeps its position on the end joint
+            mc.xform(ikEndCtrlGrp, ro=(0, 0, 0), ws=True)
+            #the box no longer has the joint's rotation, so the joint would snap to the world when it copies the box
+            #a hidden child that still has the joint's rotation fixes that, the joint copies the child instead
+            #(maintain offset can't be used: the fk controller shares the same orient constraint, and a constraint only has one offset)
+            ikEndOrientTarget = mc.group(em=True, n=f"{ikEndCtrl}_jntOrient", p=ikEndCtrl)
+            mc.matchTransform(ikEndOrientTarget, self.endJnt)
+            mc.setAttr(f"{ikEndOrientTarget}.v", 0)
 
 
         ikHandleName = mc.ikHandle(n=f"ikHandle_{self.nameBase}", sj=self.rootJnt, ee=self.endJnt, sol="ikRPsolver")[0]
@@ -127,7 +142,7 @@ class LimbRigger:
 
         mc.setAttr(f"{ikfkBlendCtrl}.v", lock=True, channelBox=False, k=False)
 
-        endOrientConstraint = mc.orientConstraint(ikEndCtrl, self.endJnt)[0]
+        endOrientConstraint = mc.orientConstraint(ikEndOrientTarget, self.endJnt)[0]
         print(endOrientConstraint)
 
         #will be added in as an expression in the exression editor
@@ -183,6 +198,10 @@ class LimbRiggerWidget(QMayaWidget):
         self.nameBaseLineEdit.setValidator(QRegularExpressionValidator("[a-zA-Z_]+[0-9]*"))
         rigInfoLayout.addWidget(self.nameBaseLineEdit)
 
+        self.worldAlignedIkCheckBox = QCheckBox("world-aligned IK control (ex: foot flat to the floor)")
+        self.worldAlignedIkCheckBox.setChecked(self.rigger.worldAlignedIk)
+        masterLayout.addWidget(self.worldAlignedIkCheckBox)
+
         #size, thickness, and color settings for the controllers
         self.ctrlStyleWidget = ControllerStyleWidget(defaultSize=self.rigger.controllerSize, defaultThickness=self.rigger.controllerThickness)
         masterLayout.addWidget(self.ctrlStyleWidget)
@@ -194,6 +213,7 @@ class LimbRiggerWidget(QMayaWidget):
     def RigBtnClicked(self):
         try:
             self.rigger.nameBase = self.nameBaseLineEdit.text()
+            self.rigger.worldAlignedIk = self.worldAlignedIkCheckBox.isChecked()
             self.rigger.controllerSize = self.ctrlStyleWidget.GetSize()
             self.rigger.controllerThickness = self.ctrlStyleWidget.GetThickness()
             self.rigger.controllerColor = self.ctrlStyleWidget.GetColor()
