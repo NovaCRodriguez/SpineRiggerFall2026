@@ -14,6 +14,7 @@ from mayaRiggingTools.core.controllerStyle import ControllerStyleWidget
 from mayaRiggingTools.core.mayaUtilities import (GetParent,
                                                  GetShortName,
                                                  CreateBox,
+                                                 CreateSquare,
                                                  LockAndHideAttrs,
                                                  SetCtrlThicknessAndColor,
                                                  GetPosAsMVec,
@@ -435,8 +436,9 @@ class SpineRigger:
     def CreateControllers(self, curveFn, bindJnts, cogPercent, ctrlGrp, hipDrv, midDrv, chestDrv):
         size = self.controllerSize
 
-        #center of gravity, a big flat circle that moves the whole spine, stays world aligned for the animator
-        cogCtrl = mc.circle(n=f"ac_COG_{self.nameBase}", r=size * 2, nr=(0, 1, 0), ch=False)[0]
+        #center of gravity, a big flat square that moves the whole spine, stays world aligned for the animator
+        #width size * 4 = the same width the old circle had (radius size * 2)
+        cogCtrl = CreateSquare(f"ac_COG_{self.nameBase}", size * 4)
         cogGrp = mc.group(cogCtrl, n=cogCtrl + "_grp")
         SetPosToMVec(cogGrp, GetPointAtLengthPercent(curveFn, cogPercent))
         cogGrp = mc.parent(cogGrp, ctrlGrp)[0]

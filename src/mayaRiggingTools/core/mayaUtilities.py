@@ -61,6 +61,13 @@ def CreateBox(name, size):
     mc.makeIdentity(name, apply=True)
     return name
 
+def CreateSquare(name, size):
+    #flat square lying on the ground plane (XZ), size is the full width, like CreateBox
+    half = size * 0.5
+    points = [(half, 0, half), (-half, 0, half), (-half, 0, -half), (half, 0, -half), (half, 0, half)]
+    #d=1 = straight lines between the points, the last point repeats the first to close the square
+    return mc.curve(n=name, d=1, p=points)
+
 def CreatePlus(name, size):
     name = mel.eval(f"curve -n {name} -d 1 -p -1 6 0 -p -1 5 0 -p -2 5 0 -p -2 4 0 -p -1 4 0 -p -1 3 0 -p 0 3 0 -p 0 4 0 -p 1 4 0 -p 1 5 0 -p 0 5 0 -p 0 6 0 -p -1 6 0 -k 0 -k 1 -k 2 -k 3 -k 4 -k 5 -k 6 -k 7 -k 8 -k 9 -k 10 -k 11 -k 12")
     mc.setAttr(f"{name}.scale", size, size, size, type="double3")
