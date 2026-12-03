@@ -309,14 +309,17 @@ class SpineRigger:
         if self.clavicleJnts:
             chestAttachJnt = self.CreateUpperChest(chestCtrl, bindJnts[-1])
 
-        #11. locators the limb rigger (or anything else) can be constrained to
-        self.CreateAttachLocators(hipDrv, chestAttachJnt)
+        #11. pelvis, a controller that moves only the hips (and the legs), the spine stays where it is
+        pelvisCtrl, pelvisJnt = self.CreatePelvis(hipCtrl, hipDrv, jntGrp)
 
-        #12. (optional) make the character's existing spine follow the rig
+        #12. locators the limb rigger (or anything else) can be constrained to
+        self.CreateAttachLocators(pelvisJnt, chestAttachJnt)
+
+        #13. (optional) make the character's existing spine follow the rig
         if self.spineJnts:
-            self.DriveExistingSpine(bindJnts, hipDrv)
+            self.DriveExistingSpine(bindJnts, pelvisJnt)
 
-        for ctrl in [cogCtrl, hipCtrl, midCtrl, chestCtrl] + fkCtrls:
+        for ctrl in [cogCtrl, hipCtrl, midCtrl, chestCtrl, pelvisCtrl] + fkCtrls:
             SetCtrlThicknessAndColor(ctrl, self.controllerThickness, self.controllerColor)
 
         mc.select(cl=True)
@@ -436,7 +439,8 @@ class SpineRigger:
     def CreateControllers(self, curveFn, bindJnts, cogPercent, ctrlGrp, hipDrv, midDrv, chestDrv):
         size = self.controllerSize
 
-        #center of gravity, a big flat square that moves the whole spine, stays world aligned for the animator
+        #center of gravity, a big flat square that moves the body from the waist up, stays world aligned for the animator
+        #the hips (and the legs attached to them) are NOT under it, so moving it bends/stretches the spine from the hips
         #width size * 4 = the same width the old circle had (radius size * 2)
         cogCtrl = CreateSquare(f"ac_COG_{self.nameBase}", size * 4)
         cogGrp = mc.group(cogCtrl, n=cogCtrl + "_grp")
@@ -451,7 +455,30 @@ class SpineRigger:
         midCtrl, midGrp = CreateCtrlWithGrp(f"ac_ik_{self.nameBase}_mid", size)
         mc.matchTransform(midGrp, midDrv)
 
-        hipGrp = mc.parent(hipGrp, cogCtrl)[0]
+        #the hip is beside the cog, not under it, so the cog never moves the hips or legs
+        hipGrp = mc.parent(hipGrp, ctrlGrp)[0]
+
+        #option on the cog: "hipsFollow" makes the hips follow the cog's MOVEMENT (not its rotation)
+        #with ik legs and planted feet, lowering the cog then lowers the hips and the knees bend
+        #rotating the cog still only bends the waist up
+        #two empty "space" groups on the hip: one that stays still, one that moves with the cog
+        #both start exactly on the hip, so switching never pops (no offset needed)
+        hipStaticSpace = mc.group(em=True, n=f"{hipCtrl}_staticSpace", p=ctrlGrp)
+        hipCogSpace = mc.group(em=True, n=f"{hipCtrl}_cogSpace", p=cogCtrl)
+        for space in (hipStaticSpace, hipCogSpace):
+            mc.matchTransform(space, hipGrp, pos=True)
+
+        #point constraint = position only, so the hip's rotation never comes from the cog
+        hipFollowConstraint = mc.pointConstraint(hipStaticSpace, hipCogSpace, hipGrp)[0]
+        staticWeight, cogWeight = mc.pointConstraint(hipFollowConstraint, q=True, weightAliasList=True)
+
+        #default 0 = the cog is waist up only, 1 = the hips move with the cog
+        mc.addAttr(cogCtrl, ln="hipsFollow", k=True, min=0, max=1, dv=0, at="double")
+        mc.connectAttr(f"{cogCtrl}.hipsFollow", f"{hipFollowConstraint}.{cogWeight}")
+        #reverse node = 1 - input, so the 2 weights always add up to 1
+        hipFollowReverse = mc.createNode("reverse", n=f"{self.nameBase}_hipsFollow_rev")
+        mc.connectAttr(f"{cogCtrl}.hipsFollow", f"{hipFollowReverse}.inputX")
+        mc.connectAttr(f"{hipFollowReverse}.outputX", f"{hipFollowConstraint}.{staticWeight}")
         midGrp = mc.parent(midGrp, cogCtrl)[0]
 
         fkCtrls = []
@@ -608,7 +635,39 @@ class SpineRigger:
 
         return chestJnt
 
-    def DriveExistingSpine(self, rigJnts, hipDrv):
+    def CreatePelvis(self, hipCtrl, hipDrv, jntGrp):
+        #the hip ik controller moves the bottom of the spine curve, so it always bends the lower back too
+        #the pelvis controller sits under it and only moves the pelvis joint, the spine curve never sees it
+        size = self.controllerSize
+
+        #a pelvis joint the hips can be skinned to, it starts on the hip driver (same spot and rotation as the first spine joint)
+        mc.select(cl=True)
+        pelvisJnt = mc.joint(n=f"{self.nameBase}_pelvis_jnt")
+        mc.matchTransform(pelvisJnt, hipDrv)
+        pelvisJnt = mc.parent(pelvisJnt, jntGrp)[0]
+        #freeze the rotation into the joint orient so the joint's rotate channels start at 0
+        mc.makeIdentity(pelvisJnt, apply=True, r=True)
+        mc.select(cl=True)
+
+        #flat circle, bigger than the hip box so it's easy to grab, world aligned like the cog:
+        #rotating x tips the pelvis forward/back, z tilts it side to side, y turns it
+        pelvisCtrl = mc.circle(n=f"ac_{self.nameBase}_pelvis", r=size * 1.5, nr=(0, 1, 0), ch=False)[0]
+        pelvisGrp = mc.group(pelvisCtrl, n=pelvisCtrl + "_grp")
+        SetPosToMVec(pelvisGrp, GetPosAsMVec(hipDrv))
+        #under the hip controller, so the hip ik still carries the pelvis with it (the cog doesn't, it's waist up only)
+        pelvisGrp = mc.parent(pelvisGrp, hipCtrl)[0]
+        LockAndHideAttrs(pelvisCtrl, ("sx", "sy", "sz", "v"))
+
+        #mo=True: the controller is world aligned but the joint isn't, keep the joint's rotation as it is
+        mc.parentConstraint(pelvisCtrl, pelvisJnt, mo=True)
+
+        #with existing spine joints, the character's own pelvis is skinned, so hide the rig's copy
+        if self.spineJnts:
+            mc.setAttr(f"{pelvisJnt}.drawStyle", 2)
+
+        return pelvisCtrl, pelvisJnt
+
+    def DriveExistingSpine(self, rigJnts, pelvisJnt):
         #the rig's joints were made on the existing joints, so joint i of the rig matches existing joint i
         #mo=True keeps each existing joint exactly where it is now, even if its orientation is different from the rig's
         #parentConstraint works in world space, so it doesn't matter that the existing joints are parented to each other
@@ -616,16 +675,16 @@ class SpineRigger:
             #the first existing joint is usually the pelvis, and the legs are parented under it
             #the ik spline aims the rig's first joint at the next joint on the curve, so bending/rotating the
             #mid, chest, or fk controllers would swing it (and the legs with it)
-            #the hip driver only moves with the hip controller (and the cog), so the legs stay put otherwise
-            driver = hipDrv if i == 0 else rigJnt
+            #the rig's pelvis joint only moves with the pelvis and hip controllers, so the legs stay put otherwise
+            driver = pelvisJnt if i == 0 else rigJnt
             mc.parentConstraint(driver, existingJnt, mo=True)
             #the existing joints are the ones the mesh is skinned to, hide the rig's copy so they don't overlap
             #drawStyle 2 = None (hiding with visibility would also hide the attach locator under the chest)
             mc.setAttr(f"{rigJnt}.drawStyle", 2)
 
-    def CreateAttachLocators(self, hipDrv, chestJnt):
-        #legs attach to the hip, arms (biped) or front legs (quadruped) attach to the chest
-        for attachName, parentJnt in (("hip", hipDrv), ("chest", chestJnt)):
+    def CreateAttachLocators(self, pelvisJnt, chestJnt):
+        #legs attach to the pelvis, arms (biped) or front legs (quadruped) attach to the chest
+        for attachName, parentJnt in (("hip", pelvisJnt), ("chest", chestJnt)):
             loc = mc.spaceLocator(n=f"{self.nameBase}_{attachName}_attach")[0]
             locScale = self.controllerSize * 0.3
             mc.setAttr(f"{loc}.localScale", locScale, locScale, locScale, type="double3")
