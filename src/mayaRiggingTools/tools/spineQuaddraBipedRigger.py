@@ -439,8 +439,9 @@ class SpineRigger:
     def CreateControllers(self, curveFn, bindJnts, cogPercent, ctrlGrp, hipDrv, midDrv, chestDrv):
         size = self.controllerSize
 
-        #center of gravity, a big flat square that moves the body from the waist up, stays world aligned for the animator
-        #the hips (and the legs attached to them) are NOT under it, so moving it bends/stretches the spine from the hips
+        #center of gravity / root, a big flat square that sits on the hips and stays world aligned for the animator
+        #MOVING it carries the hips and everything above (hipsFollow, below), ik feet stay planted so the knees bend
+        #ROTATING it only bends the body from the waist up, the hips (and the legs attached to them) don't swing
         #width size * 4 = the same width the old circle had (radius size * 2)
         cogCtrl = CreateSquare(f"ac_COG_{self.nameBase}", size * 4)
         cogGrp = mc.group(cogCtrl, n=cogCtrl + "_grp")
@@ -458,9 +459,10 @@ class SpineRigger:
         #the hip is beside the cog, not under it, so the cog never moves the hips or legs
         hipGrp = mc.parent(hipGrp, ctrlGrp)[0]
 
-        #option on the cog: "hipsFollow" makes the hips follow the cog's MOVEMENT (not its rotation)
-        #with ik legs and planted feet, lowering the cog then lowers the hips and the knees bend
-        #rotating the cog still only bends the waist up
+        #"hipsFollow" on the cog makes the hips follow the cog's MOVEMENT (not its rotation)
+        #so moving the cog moves the whole body from the hips, with ik legs and planted feet the knees bend
+        #rotating the cog still only bends the waist up, so the legs never swing with it
+        #set it to 0 to go back to a waist-up-only cog
         #two empty "space" groups on the hip: one that stays still, one that moves with the cog
         #both start exactly on the hip, so switching never pops (no offset needed)
         hipStaticSpace = mc.group(em=True, n=f"{hipCtrl}_staticSpace", p=ctrlGrp)
@@ -472,8 +474,8 @@ class SpineRigger:
         hipFollowConstraint = mc.pointConstraint(hipStaticSpace, hipCogSpace, hipGrp)[0]
         staticWeight, cogWeight = mc.pointConstraint(hipFollowConstraint, q=True, weightAliasList=True)
 
-        #default 0 = the cog is waist up only, 1 = the hips move with the cog
-        mc.addAttr(cogCtrl, ln="hipsFollow", k=True, min=0, max=1, dv=0, at="double")
+        #default 1 = the hips move with the cog (the cog is the body's root), 0 = the cog is waist up only
+        mc.addAttr(cogCtrl, ln="hipsFollow", k=True, min=0, max=1, dv=1, at="double")
         mc.connectAttr(f"{cogCtrl}.hipsFollow", f"{hipFollowConstraint}.{cogWeight}")
         #reverse node = 1 - input, so the 2 weights always add up to 1
         hipFollowReverse = mc.createNode("reverse", n=f"{self.nameBase}_hipsFollow_rev")

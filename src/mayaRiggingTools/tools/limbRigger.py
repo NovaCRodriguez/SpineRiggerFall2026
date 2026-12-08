@@ -228,6 +228,23 @@ class LimbRigger:
         mc.expression(s=f"{orientConstraint}.{followWeight}={rootCtrl}.follow;")
         mc.expression(s=f"{orientConstraint}.{worldWeight}=1-{rootCtrl}.follow;")
 
+        #the fk controllers only ROTATE the joints, the root joint's position comes from its parent
+        #if the leg isn't parented under a joint the spine moves, the hips would leave the leg behind in ik
+        #pinning the root joint to the attach object makes the leg ride with the hips in both ik and fk,
+        #in ik the foot control stays planted so the knee bends instead (a constraint works in world space,
+        #so it's harmless if the joint's parent already follows the hips)
+        if self.IsTranslateFree(self.rootJnt):
+            mc.pointConstraint(followSpace, self.rootJnt, mo=True)
+        else:
+            print(f"{GetShortName(self.rootJnt)} translate is locked or connected, it was not pinned to {GetShortName(self.attachObj)}.")
+
+    def IsTranslateFree(self, obj):
+        for attr in ("tx", "ty", "tz"):
+            plug = f"{obj}.{attr}"
+            if mc.getAttr(plug, lock=True) or mc.connectionInfo(plug, isDestination=True):
+                return False
+        return True
+
 
 class LimbRiggerWidget(QMayaWidget):
     def __init__(self):
