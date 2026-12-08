@@ -151,6 +151,13 @@ def ResetControls(objs):
         if not obj or not mc.objectType(obj, isAType="transform"):
             continue
 
+        #joints are not controllers: their translate is the bone length to their parent,
+        #zeroing it collapses the joint onto its parent (ex: spine_chest_jnt dropping the shoulders into the chest)
+        #they're easy to grab by accident with a drag/select-all, so they're always skipped
+        if mc.objectType(obj, isAType="joint"):
+            skipped.append(obj)
+            continue
+
         attrDefaults = dict(RESET_DEFAULTS)
         attrDefaults.update(GetCustomAttrDefaults(obj))
 

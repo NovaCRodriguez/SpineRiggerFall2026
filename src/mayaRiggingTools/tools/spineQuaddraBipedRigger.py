@@ -626,6 +626,12 @@ class SpineRigger:
         mc.makeIdentity(chestJnt, apply=True, r=True)
         mc.select(cl=True)
 
+        #its translate is the gap up to the clavicles, if it got zeroed (ex: by the reset controls tool)
+        #the joint and the clavicles constrained to it would drop down onto the last spine joint
+        #only the orient constraint below should move it, so lock the channels nothing else should touch
+        for attr in ("tx", "ty", "tz", "sx", "sy", "sz"):
+            mc.setAttr(f"{chestJnt}.{attr}", lock=True)
+
         #the ik spline only bends the chain, it doesn't fully copy the chest controller's rotation
         #the orient constraint makes the ribcage rotate exactly like the chest controller
         mc.orientConstraint(chestCtrl, chestJnt, mo=True)
