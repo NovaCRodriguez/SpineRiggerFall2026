@@ -136,28 +136,69 @@ def GetCustomAttrDefaults(obj):
             defaults[attr] = default[0]
     return defaults
 
-def ResetControls(objs):
-    #sets translate/rotate to 0, scale to 1, and custom attributes back to the default they were made with
-    #locked or driven channels are skipped instead of stopping on them
-    #(the channel box stops at the first locked channel when several controllers are selected)
-    #returns (number of channels reset, list of skipped plugs)
-    resetCount = 0
-    skipped = []
+def IsController(obj):
+    #every controller the riggers make is a curve (circles, boxes, squares, the ikfk plus),
+    #except the pole vector, which is a locator named ac_...
+    #anything else is rig plumbing that must keep its transforms:
+    #   joints (zeroing translate collapses them onto their parent, ex: spine_chest_jnt dropping the shoulders)
+    #   _grp / _driven / space groups (they hold the controller's rest position, they have no shape)
+    #   ik handles, attach locators, meshes
+    if not mc.objectType(obj, isAType="transform") or mc.objectType(obj, isAType="joint"):
+        return False
+
+    shapes = mc.listRelatives(obj, s=True, ni=True, fullPath=True) or []
+    shapeTypes = {mc.nodeType(shape) for shape in shapes}
+    if "nurbsCurve" in shapeTypes:
+        return True
+    return "locator" in shapeTypes and GetShortName(obj).startswith("ac_")
+
+def CollectControls(objs):
+    #the controllers in the selection, in selection order, each one once
+    #a selected controller only resets itself (not the controllers under it)
+    #anything else that's selected (ex: a rig_grp or the character's top group) resets every controller under it,
+    #so a drag over the whole character or selecting the rig groups resets all of its controllers
+    #returns (controllers, selected objects that weren't controllers and had none under them)
+    controls = []
+    seen = set()
+    ignored = []
+
+    def Add(ctrl):
+        if ctrl not in seen:
+            seen.add(ctrl)
+            controls.append(ctrl)
+
     for obj in objs:
-        #if a shape was selected, reset its transform instead
+        #if a shape was selected (ex: in the outliner), use its transform instead
         if mc.objectType(obj, isAType="shape"):
             obj = GetParent(obj)
+        if not obj:
+            continue
+        obj = mc.ls(obj, long=True)[0]
 
-        if not obj or not mc.objectType(obj, isAType="transform"):
+        if IsController(obj):
+            Add(obj)
             continue
 
-        #joints are not controllers: their translate is the bone length to their parent,
-        #zeroing it collapses the joint onto its parent (ex: spine_chest_jnt dropping the shoulders into the chest)
-        #they're easy to grab by accident with a drag/select-all, so they're always skipped
-        if mc.objectType(obj, isAType="joint"):
-            skipped.append(obj)
-            continue
+        #[::-1] = top of the hierarchy first, so parents reset before their children
+        descendants = (mc.listRelatives(obj, ad=True, type="transform", fullPath=True) or [])[::-1]
+        found = [d for d in descendants if IsController(d)]
+        for ctrl in found:
+            Add(ctrl)
+        if not found:
+            ignored.append(obj)
 
+    return controls, ignored
+
+def ResetControls(objs):
+    #sets translate/rotate to 0, scale to 1, and custom attributes back to the default they were made with
+    #only controllers are reset (see CollectControls), everything else in the selection is left alone
+    #locked or driven channels are skipped instead of stopping on them
+    #(the channel box stops at the first locked channel when several controllers are selected)
+    #returns (controllers reset, number of channels reset, list of skipped plugs, list of ignored non-controllers)
+    controls, ignored = CollectControls(objs)
+    resetCount = 0
+    skipped = []
+    for obj in controls:
         attrDefaults = dict(RESET_DEFAULTS)
         attrDefaults.update(GetCustomAttrDefaults(obj))
 
@@ -170,4 +211,4 @@ def ResetControls(objs):
             mc.setAttr(plug, value)
             resetCount += 1
 
-    return resetCount, skipped
+    return controls, resetCount, skipped, ignored

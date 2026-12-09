@@ -57,6 +57,10 @@ FK_CTRL_PERCENTS = (0.0, 1.0 / 3.0, 2.0 / 3.0)
 #between the last spine joint (0) and the center of the clavicles (1), 0.5 = halfway
 CHEST_CTRL_SHAPE_PERCENT = 1.0
 
+#only used when clavicles are loaded: how far the front and back of the upper chest "collar" controller
+#dip down, as a fraction of its radius (0 = a flat circle, bigger = drapes lower over the shoulders)
+UPPER_CHEST_DROP = 0.5
+
 #a clavicle (or an existing spine joint) can't be constrained if any of these are already connected or locked
 CLAVICLE_CONSTRAIN_ATTRS = ("tx", "ty", "tz", "rx", "ry", "rz")
 
@@ -306,8 +310,10 @@ class SpineRigger:
         #10. (optional) the spine stops below the shoulders, use the clavicles to build a proper chest
         #done after the stretch so the extra chest joint is NOT in bindJnts and never gets stretched
         chestAttachJnt = bindJnts[-1]
+        extraCtrls = []
         if self.clavicleJnts:
-            chestAttachJnt = self.CreateUpperChest(chestCtrl, bindJnts[-1])
+            chestAttachJnt, upperChestCtrl = self.CreateUpperChest(chestCtrl, bindJnts[-1])
+            extraCtrls.append(upperChestCtrl)
 
         #11. pelvis, a controller that moves only the hips (and the legs), the spine stays where it is
         pelvisCtrl, pelvisJnt = self.CreatePelvis(hipCtrl, hipDrv, jntGrp)
@@ -319,7 +325,7 @@ class SpineRigger:
         if self.spineJnts:
             self.DriveExistingSpine(bindJnts, pelvisJnt)
 
-        for ctrl in [cogCtrl, hipCtrl, midCtrl, chestCtrl, pelvisCtrl] + fkCtrls:
+        for ctrl in [cogCtrl, hipCtrl, midCtrl, chestCtrl, pelvisCtrl] + fkCtrls + extraCtrls:
             SetCtrlThicknessAndColor(ctrl, self.controllerThickness, self.controllerColor)
 
         mc.select(cl=True)
@@ -632,16 +638,71 @@ class SpineRigger:
         for attr in ("tx", "ty", "tz", "sx", "sy", "sz"):
             mc.setAttr(f"{chestJnt}.{attr}", lock=True)
 
+        #the upper chest controller drives it, so the joint itself never needs to be grabbed in the viewport
+        #drawStyle 2 = None: hidden and can't be clicked, but it still works and can still be skinned to
+        #(hiding it with visibility would also hide the chest attach locator under it)
+        mc.setAttr(f"{chestJnt}.drawStyle", 2)
+
+        #the upper chest controller rides on the chest controller and rotates only the chest joint
+        #(and the clavicles/arms on it), the spine below doesn't move
+        upperChestCtrl = self.CreateUpperChestCtrl(clavicleCenter, chestCtrl)
+
         #the ik spline only bends the chain, it doesn't fully copy the chest controller's rotation
-        #the orient constraint makes the ribcage rotate exactly like the chest controller
-        mc.orientConstraint(chestCtrl, chestJnt, mo=True)
+        #the orient constraint makes the ribcage rotate exactly like the upper chest controller,
+        #which is under the chest controller, so the chest controller still turns the ribcage too
+        mc.orientConstraint(upperChestCtrl, chestJnt, mo=True)
 
         if self.constrainClavicles:
             #the clavicles (and the arms under them) now ride along with the chest
             for clavicle in self.clavicleJnts:
                 mc.parentConstraint(chestJnt, clavicle, mo=True)
 
-        return chestJnt
+        return chestJnt, upperChestCtrl
+
+    def GetShoulderRadius(self, clavicleCenter):
+        #how far the shoulders reach from the middle of the chest, so the collar drapes over them
+        #a clavicle's first child joint is the shoulder, without one the clavicle itself is used
+        radius = 0.0
+        for clavicle in self.clavicleJnts:
+            children = mc.listRelatives(clavicle, c=True, type="joint", fullPath=True) or []
+            shoulderPos = GetPosAsMVec(children[0] if children else clavicle)
+            radius = max(radius, (shoulderPos - clavicleCenter).length())
+        #never smaller than the other controllers, ex: a single clavicle that sits in the middle
+        return max(radius, self.controllerSize * 1.5)
+
+    def CreateUpperChestCtrl(self, clavicleCenter, chestCtrl):
+        #a circle around the spine, bent like a collar that drapes over the shoulders:
+        #the sides stay level on the shoulders, the front and back dip down onto the chest and upper back
+        radius = self.GetShoulderRadius(clavicleCenter)
+        dropDepth = radius * UPPER_CHEST_DROP
+
+        #the directions the collar is built in, the circle goes around the spine (spineDir)
+        #biped spine goes up (+Y), quadruped spine goes forward (+Z), shoulders are always to the sides (X)
+        if self.usedRigType == RIG_TYPE_QUADRUPED:
+            spineDir, sideDir, dipDir = MVector(0, 0, 1), MVector(1, 0, 0), MVector(0, 1, 0)
+        else:
+            spineDir, sideDir, dipDir = MVector(0, 1, 0), MVector(1, 0, 0), MVector(0, 0, 1)
+
+        #8 sections = enough cvs to bend smoothly, ch=False because the cvs are moved by hand below
+        ctrl = mc.circle(n=f"ac_{self.nameBase}_upperChest", r=radius, nr=(0, 1, 0), s=8, ch=False)[0]
+        cvs = mc.ls(f"{ctrl}.cv[*]", flatten=True)
+        #a circle's cvs sit a bit outside its radius, so measure the real reach to make the dip exactly dropDepth
+        maxReach = max(abs(mc.xform(cv, q=True, os=True, t=True)[2]) for cv in cvs) or 1.0
+        for cv in cvs:
+            x, _, z = mc.xform(cv, q=True, os=True, t=True)
+            #(z / maxReach) squared: 0 on the shoulders (sides), 1 at the front and back
+            dip = dropDepth * (z / maxReach) ** 2
+            pos = sideDir * x + dipDir * z - spineDir * dip
+            mc.xform(cv, os=True, t=(pos.x, pos.y, pos.z))
+
+        #world aligned like the cog and pelvis, the pivot sits on the chest joint so it rotates the ribcage from there
+        ctrlGrp = mc.group(ctrl, n=ctrl + "_grp")
+        SetPosToMVec(ctrlGrp, clavicleCenter)
+        #under the chest controller, so the chest (and everything that moves it) carries it along
+        mc.parent(ctrlGrp, chestCtrl)
+        #rotate only: moving the chest joint would stretch it away from the spine
+        LockAndHideAttrs(ctrl, ("tx", "ty", "tz", "sx", "sy", "sz", "v"))
+        return ctrl
 
     def CreatePelvis(self, hipCtrl, hipDrv, jntGrp):
         #the hip ik controller moves the bottom of the spine curve, so it always bends the lower back too
