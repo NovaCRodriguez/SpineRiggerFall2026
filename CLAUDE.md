@@ -33,12 +33,6 @@ User selects 3 joints root→end, clicks `<<<` to load them, enters a name base,
 
 Naming conventions: controls are `ac_FK_<jnt>` / `ac_ik_<jnt>`, each with a `<ctrl>_grp` offset group.
 
-### Hand Rigger (`tools/handRigger.py`)
-
-User selects the wrist joint; each child joint chain is a finger, and each finger gets a role (Thumb/Index/…, guessed from the joint name, editable in the UI). FK controls use `ctrl_grp > ctrl_driven > ctrl`; one expression per finger drives the `_driven` groups from attributes on a hand control (`curl`, `spread`, `<finger>_bend`, `pose` enum, `poseBlend`). Poses are the `POSES` table at the top of the file. The rig group is parent-constrained to the wrist.
-
-`tools/handRigger_update.py` is an experimental copy that auto-detects the bend/spread axis and sign **per joint** from joint world matrices instead of using one global axis. Palm side is resolved in order: bind-pose finger curl → thumb offset → L/R joint name → wrist ±X side → guess (user can flip). Convention: positive bend = toward palm, positive spread = toward the pinky side.
-
 Feature requests live in `devlog/requestNN_*.md`.
 
 `limbRigger_01.py` is an older, incomplete snapshot of the limb rigger (not wired to the shelf); `limbRigger.py` is the current version.
